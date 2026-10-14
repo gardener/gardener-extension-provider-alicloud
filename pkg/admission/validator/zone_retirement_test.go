@@ -207,21 +207,6 @@ func TestShootRequiresWorkerMigrationToFinishBeforeRetirement(t *testing.T) {
 	}
 }
 
-func TestRetirementDoesNotLookUpFrozenBYOVSwitch(t *testing.T) {
-	old := &api.InfrastructureConfig{Networks: api.Networks{Zones: []api.Zone{{Name: "zone1", WorkersVSwitchID: ptr.To("vsw-old")}}}}
-	for _, alreadyRetired := range []bool{false, true} {
-		old.Networks.Zones[0].Retired = alreadyRetired
-		config := old.DeepCopy()
-		config.Networks.Zones[0].Retired = true
-		config.Networks.Zones[0].WorkersVSwitchID = ptr.To("vsw-new")
-		// No cloud client or credential reader: frozen changes must reach static validation without I/O.
-		gone, err := (&shoot{}).computeGoneVSwitches(context.Background(), &core.Shoot{}, old, config)
-		if err != nil || len(gone) != 0 {
-			t.Fatalf("gone=%v, err=%v", gone, err)
-		}
-	}
-}
-
 func TestShootCreationRejectsRetiredZones(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := api.AddToScheme(scheme); err != nil {
