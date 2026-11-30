@@ -7,7 +7,10 @@ on:
         options:
           - bump-minor
           - bump-patch
-
+      skip-integration-tests:
+        type: boolean
+        default: false
+        description: 'Skip running integration tests.'
 
 jobs:
   build:
@@ -23,6 +26,8 @@ jobs:
 
   integrationtest:
     uses: ./.github/workflows/run-integrationtests.yaml
+    with:
+      skip-integration-tests: ${{ inputs.skip-integration-tests }}
     permissions:
       contents: read
       id-token: write
