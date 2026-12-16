@@ -11,7 +11,7 @@ import (
 // +genclient
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 
-// WorkloadIdentityConfig contains the configuration for a workload identity.
+// WorkloadIdentityConfig contains the configuration for Alicloud RAM Roles for Service Accounts (RRSA).
 type WorkloadIdentityConfig struct {
 	metav1.TypeMeta `json:",inline"`
 

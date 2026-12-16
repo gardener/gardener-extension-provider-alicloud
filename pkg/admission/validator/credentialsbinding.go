@@ -12,7 +12,6 @@ import (
 	"github.com/gardener/gardener/pkg/apis/security"
 	securityv1alpha1 "github.com/gardener/gardener/pkg/apis/security/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
@@ -64,9 +63,8 @@ func (cb *credentialsBinding) Validate(ctx context.Context, newObj, oldObj clien
 			return err
 		}
 
-		fldPath := field.NewPath("spec", "targetSystem", "providerConfig")
-		if errList := ValidateWorkloadIdentity(wi, nil, fldPath); len(errList) > 0 {
-			return fmt.Errorf("referenced workload identity %s is not valid: %w", credentialsKey, errList.ToAggregate())
+		if err := ValidateWorkloadIdentity(wi, nil); err != nil {
+			return fmt.Errorf("referenced workload identity %s is not valid: %w", credentialsKey, err)
 		}
 		return nil
 	default:

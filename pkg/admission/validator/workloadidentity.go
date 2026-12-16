@@ -25,39 +25,40 @@ func NewWorkloadIdentityValidator() extensionswebhook.Validator {
 }
 
 func (w *workloadIdentity) Validate(_ context.Context, newObj, oldObj client.Object) error {
-	fldPath := field.NewPath("spec", "targetSystem", "providerConfig")
-	return ValidateWorkloadIdentity(newObj, oldObj, fldPath).ToAggregate()
+	return ValidateWorkloadIdentity(newObj, oldObj)
 }
 
-// ValidateWorkloadIdentity validates a WorkloadIdentity resource.
+// ValidateWorkloadIdentity validates the Alicloud configuration of a WorkloadIdentity resource.
 // Exported for reuse by the credentialsbinding and shoot validators.
-func ValidateWorkloadIdentity(newObj, oldObj client.Object, fldPath *field.Path) field.ErrorList {
-	allErrs := field.ErrorList{}
-
+func ValidateWorkloadIdentity(newObj, oldObj client.Object) error {
 	wid, ok := newObj.(*securityv1alpha1.WorkloadIdentity)
 	if !ok {
-		return append(allErrs, field.InternalError(fldPath, fmt.Errorf("expected *securityv1alpha1.WorkloadIdentity, got %T", newObj)))
+		return fmt.Errorf("expected *securityv1alpha1.WorkloadIdentity, got %T", newObj)
 	}
 
+	configFldPath := field.NewPath("spec", "targetSystem", "providerConfig")
 	if wid.Spec.TargetSystem.ProviderConfig == nil {
-		return append(allErrs, field.Required(fldPath, "the target system is missing configuration"))
+		return field.Required(configFldPath, "the target system is missing configuration")
 	}
 
 	newConfig, err := helper.WorkloadIdentityConfigFromRaw(wid.Spec.TargetSystem.ProviderConfig)
 	if err != nil {
-		return append(allErrs, field.InternalError(fldPath, fmt.Errorf("cannot decode target system configuration: %w", err)))
+		return fmt.Errorf("cannot decode target system configuration: %w", err)
 	}
 
 	if oldObj != nil {
-		oldWID := oldObj.(*securityv1alpha1.WorkloadIdentity)
+		oldWID, ok := oldObj.(*securityv1alpha1.WorkloadIdentity)
+		if !ok {
+			return fmt.Errorf("expected *securityv1alpha1.WorkloadIdentity for old object, got %T", oldObj)
+		}
 		if oldWID.Spec.TargetSystem.ProviderConfig != nil {
 			oldConfig, err := helper.WorkloadIdentityConfigFromRaw(oldWID.Spec.TargetSystem.ProviderConfig)
 			if err != nil {
-				return append(allErrs, field.InternalError(fldPath, fmt.Errorf("cannot decode old target system configuration: %w", err)))
+				return fmt.Errorf("cannot decode old target system configuration: %w", err)
 			}
-			return alicloudvalidation.ValidateWorkloadIdentityConfigUpdate(oldConfig, newConfig, fldPath)
+			return alicloudvalidation.ValidateWorkloadIdentityConfigUpdate(oldConfig, newConfig, configFldPath).ToAggregate()
 		}
 	}
 
-	return alicloudvalidation.ValidateWorkloadIdentityConfig(newConfig, fldPath)
+	return alicloudvalidation.ValidateWorkloadIdentityConfig(newConfig, configFldPath).ToAggregate()
 }
