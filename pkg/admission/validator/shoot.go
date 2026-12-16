@@ -109,7 +109,8 @@ func (s *shoot) isShootUsingWorkloadIdentity(ctx context.Context, shoot *core.Sh
 	if err := s.apiReader.Get(ctx, client.ObjectKey{Namespace: shoot.Namespace, Name: *shoot.Spec.CredentialsBindingName}, cb); err != nil {
 		return false, err
 	}
-	return cb.CredentialsRef.Kind == "WorkloadIdentity", nil
+	return cb.CredentialsRef.APIVersion == securityv1alpha1.SchemeGroupVersion.String() &&
+		cb.CredentialsRef.Kind == "WorkloadIdentity", nil
 }
 
 func (s *shoot) validateShootUpdate(ctx context.Context, oldShoot, shoot *core.Shoot) error {
@@ -196,8 +197,9 @@ func (s *shoot) validateShootCreation(ctx context.Context, shoot *core.Shoot) er
 	return nil
 }
 
-// validateDNS validates that all alicloud-dns DNS providers with a credentialsRef that points to
-// a WorkloadIdentity contain a valid WI config (OIDCProviderARN, RoleARN).
+// validateDNS validates credential reference types and WorkloadIdentity configurations for alicloud-dns providers.
+// Credential content validation is currently limited to WorkloadIdentity; non-WorkloadIdentity
+// credential content checks are not added here to preserve existing behavior.
 func (s *shoot) validateDNS(ctx context.Context, shoot *core.Shoot) field.ErrorList {
 	allErrs := field.ErrorList{}
 	if shoot.Spec.DNS == nil {
@@ -211,14 +213,16 @@ func (s *shoot) validateDNS(ctx context.Context, shoot *core.Shoot) field.ErrorL
 		ref := provider.CredentialsRef
 		switch {
 		case ref.APIVersion == corev1.SchemeGroupVersion.String() && ref.Kind == "Secret":
-			// no additional validation needed for AK/SK secrets
+			// Skip Secret credential content validation to preserve existing behavior.
 		case ref.APIVersion == securityv1alpha1.SchemeGroupVersion.String() && ref.Kind == "WorkloadIdentity":
 			wi := &securityv1alpha1.WorkloadIdentity{}
-			if err := s.apiReader.Get(ctx, client.ObjectKey{Name: ref.Name}, wi); err != nil {
+			if err := s.apiReader.Get(ctx, client.ObjectKey{Namespace: shoot.Namespace, Name: ref.Name}, wi); err != nil {
 				allErrs = append(allErrs, field.InternalError(fldPath, err))
 				continue
 			}
-			allErrs = append(allErrs, ValidateWorkloadIdentity(wi, nil, fldPath)...)
+			if err := ValidateWorkloadIdentity(wi, nil); err != nil {
+				allErrs = append(allErrs, field.Invalid(fldPath, ref.String(), err.Error()))
+			}
 		default:
 			allErrs = append(allErrs, field.NotSupported(fldPath, ref.APIVersion+", Kind="+ref.Kind,
 				[]string{
