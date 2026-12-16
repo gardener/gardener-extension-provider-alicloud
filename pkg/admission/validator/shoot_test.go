@@ -63,7 +63,8 @@ func (f *fakeReader) List(_ context.Context, _ client.ObjectList, _ ...client.Li
 
 var _ = Describe("shoot.validateDNS", func() {
 	const (
-		wiName = "my-wi"
+		wiName  = "my-wi"
+		shootNS = "garden-test"
 	)
 
 	var (
@@ -86,6 +87,7 @@ var _ = Describe("shoot.validateDNS", func() {
 
 	dnsShoot := func(providers []core.DNSProvider) *core.Shoot {
 		return &core.Shoot{
+			ObjectMeta: metav1.ObjectMeta{Namespace: shootNS},
 			Spec: core.ShootSpec{
 				DNS: &core.DNS{Providers: providers},
 			},
@@ -125,7 +127,7 @@ var _ = Describe("shoot.validateDNS", func() {
 
 	It("should return no errors for alicloud-dns with valid WorkloadIdentity credentialsRef", func() {
 		wi := &securityv1alpha1.WorkloadIdentity{
-			ObjectMeta: metav1.ObjectMeta{Name: wiName},
+			ObjectMeta: metav1.ObjectMeta{Name: wiName, Namespace: shootNS},
 			Spec: securityv1alpha1.WorkloadIdentitySpec{
 				TargetSystem: securityv1alpha1.TargetSystem{ProviderConfig: validWIProviderConfig()},
 			},
@@ -142,7 +144,7 @@ var _ = Describe("shoot.validateDNS", func() {
 
 	It("should return errors for alicloud-dns with invalid WorkloadIdentity config", func() {
 		wi := &securityv1alpha1.WorkloadIdentity{
-			ObjectMeta: metav1.ObjectMeta{Name: wiName},
+			ObjectMeta: metav1.ObjectMeta{Name: wiName, Namespace: shootNS},
 			Spec: securityv1alpha1.WorkloadIdentitySpec{
 				TargetSystem: securityv1alpha1.TargetSystem{ProviderConfig: invalidWIProviderConfig()},
 			},
@@ -154,7 +156,11 @@ var _ = Describe("shoot.validateDNS", func() {
 			}},
 		})
 		errs := sv.validateDNS(ctx, sh)
-		Expect(errs).NotTo(BeEmpty())
+		Expect(errs).To(HaveLen(1))
+		Expect(errs[0].Type).To(Equal(field.ErrorTypeInvalid))
+		Expect(errs[0].Field).To(Equal("spec.dns.providers[0].credentialsRef"))
+		Expect(errs[0].Detail).To(ContainSubstring("spec.targetSystem.providerConfig.oidcProviderARN"))
+		Expect(errs[0].Detail).To(ContainSubstring("spec.targetSystem.providerConfig.roleARN"))
 	})
 
 	It("should return InternalError when WorkloadIdentity is not found", func() {
@@ -182,8 +188,8 @@ var _ = Describe("shoot.validateDNS", func() {
 
 var _ = Describe("shoot WorkloadIdentity CSI validation", func() {
 	const (
-		cbName    = "my-cb"
-		shootNS   = "garden-test"
+		cbName  = "my-cb"
+		shootNS = "garden-test"
 	)
 
 	var (
@@ -197,14 +203,14 @@ var _ = Describe("shoot WorkloadIdentity CSI validation", func() {
 
 	wiCredentialsBinding := func() *securityv1alpha1.CredentialsBinding {
 		return &securityv1alpha1.CredentialsBinding{
-			ObjectMeta: metav1.ObjectMeta{Name: cbName, Namespace: shootNS},
-			CredentialsRef: corev1.ObjectReference{Kind: "WorkloadIdentity", Name: "my-wi"},
+			ObjectMeta:     metav1.ObjectMeta{Name: cbName, Namespace: shootNS},
+			CredentialsRef: corev1.ObjectReference{APIVersion: securityv1alpha1.SchemeGroupVersion.String(), Kind: "WorkloadIdentity", Name: "my-wi"},
 		}
 	}
 
 	akCredentialsBinding := func() *securityv1alpha1.CredentialsBinding {
 		return &securityv1alpha1.CredentialsBinding{
-			ObjectMeta: metav1.ObjectMeta{Name: cbName, Namespace: shootNS},
+			ObjectMeta:     metav1.ObjectMeta{Name: cbName, Namespace: shootNS},
 			CredentialsRef: corev1.ObjectReference{Kind: "Secret", Name: "my-secret"},
 		}
 	}
@@ -251,6 +257,15 @@ var _ = Describe("shoot WorkloadIdentity CSI validation", func() {
 		cpConfig := &apisalicloud.ControlPlaneConfig{}
 		err := sv.validateShoot(ctx, wiShoot(), nil, cpConfig)
 		Expect(err).NotTo(HaveOccurred())
+	})
+
+	It("should not identify WorkloadIdentity references with a different API version", func() {
+		cb := wiCredentialsBinding()
+		cb.CredentialsRef.APIVersion = "example.io/v1"
+		sv = &shoot{apiReader: newFakeReader(cb)}
+		isWI, err := sv.isShootUsingWorkloadIdentity(ctx, wiShoot())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(isWI).To(BeFalse())
 	})
 
 	It("should pass when shoot has no credentialsBindingName", func() {
