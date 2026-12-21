@@ -878,6 +878,53 @@ var _ = Describe("ConfigValidator", func() {
 			}))))
 		})
 
+		It("should not query VSwitches for a retired zone omitted from status", func() {
+			infra.Spec.ProviderConfig.Raw = encode(&apisalicloud.InfrastructureConfig{
+				Networks: apisalicloud.Networks{
+					VPC: apisalicloud.VPC{ID: ptr.To(vpcID)},
+					Zones: []apisalicloud.Zone{
+						{Name: "zone_1", Workers: "192.168.1.0/24"},
+						{Name: "zone_retired", Workers: "192.168.2.0/24", Retired: true},
+					},
+				},
+			})
+			actor.EXPECT().GetVpc(ctx, vpcID).Return(&aliclient.VPC{}, nil)
+			actor.EXPECT().ListNatGatewaysByVPC(ctx, vpcID).Return([]*aliclient.NatGateway{{NatGatewayId: "ngw-1"}}, nil)
+			actor.EXPECT().GetNatGatewayTags(ctx, gomock.Any()).Return(map[string]aliclient.Tags{"ngw-1": {}}, nil)
+
+			Expect(cv.Validate(ctx, infra)).To(BeEmpty())
+		})
+
+		DescribeTable("should report the original index of a new active zone alongside a retired zone",
+			func(retiredBeforeNew bool, expectedField string) {
+				zones := []apisalicloud.Zone{
+					{Name: "zone_1", Workers: "192.168.1.0/24"},
+					{Name: "zone_retired", Workers: "192.168.2.0/24", Retired: true},
+					{Name: "zone_new", Workers: "192.168.2.0/24"},
+				}
+				if !retiredBeforeNew {
+					zones[1], zones[2] = zones[2], zones[1]
+				}
+				infra.Spec.ProviderConfig.Raw = encode(&apisalicloud.InfrastructureConfig{
+					Networks: apisalicloud.Networks{VPC: apisalicloud.VPC{ID: ptr.To(vpcID)}, Zones: zones},
+				})
+				actor.EXPECT().GetVpc(ctx, vpcID).Return(&aliclient.VPC{}, nil)
+				actor.EXPECT().ListNatGatewaysByVPC(ctx, vpcID).Return([]*aliclient.NatGateway{{NatGatewayId: "ngw-1"}}, nil)
+				actor.EXPECT().GetNatGatewayTags(ctx, gomock.Any()).Return(map[string]aliclient.Tags{"ngw-1": {}}, nil)
+				actor.EXPECT().FindVSwitchesByVPC(ctx, vpcID).Return([]*aliclient.VSwitch{
+					{VSwitchId: "vsw-existing", Name: "foreign-existing", CidrBlock: "192.168.1.0/24"},
+					{VSwitchId: "vsw-new", Name: "foreign-new", CidrBlock: "192.168.2.0/24"},
+				}, nil)
+
+				errs := cv.Validate(ctx, infra)
+				Expect(errs).To(HaveLen(1))
+				Expect(errs[0].Type).To(Equal(field.ErrorTypeInvalid))
+				Expect(errs[0].Field).To(Equal(expectedField))
+			},
+			Entry("retired zone before new zone", true, "networks.zones[2].workers"),
+			Entry("retired zone after new zone", false, "networks.zones[1].workers"),
+		)
+
 		It("should not call FindVSwitchesByVPC when all zones already exist in status", func() {
 			infra.Spec.ProviderConfig.Raw = encode(&apisalicloud.InfrastructureConfig{
 				Networks: apisalicloud.Networks{

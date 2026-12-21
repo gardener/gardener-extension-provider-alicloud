@@ -97,12 +97,12 @@ func (c *configValidator) Validate(ctx context.Context, infra *extensionsv1alpha
 			allErrs = append(allErrs, c.validateBYOVSwitches(ctx, actor, config, *config.Networks.VPC.ID, zonesPath)...)
 			allErrs = append(allErrs, c.validateBYOVSwitchChange(ctx, actor, infraStatus, config, infra.Namespace, zonesPath)...)
 		} else {
-			var newZones []apisalicloud.Zone
+			var newZoneIndices []int
 			if infraStatus != nil {
-				newZones = detectNewZones(infraStatus, config.Networks.Zones)
+				newZoneIndices = detectNewZoneIndices(infraStatus, config.Networks.Zones)
 			}
 
-			if isCreate || len(newZones) > 0 {
+			if isCreate || len(newZoneIndices) > 0 {
 				vswitches, err := actor.FindVSwitchesByVPC(ctx, *config.Networks.VPC.ID)
 				if err != nil {
 					allErrs = append(allErrs, field.InternalError(field.NewPath("networks", "vpc", "id"),
@@ -113,11 +113,10 @@ func (c *configValidator) Validate(ctx context.Context, infra *extensionsv1alpha
 						allErrs = append(allErrs, c.validateMultiShootVPC(vswitches, infra.Namespace, config.Networks.VPC.GardenerManagedNATGateway, config.Networks.VPC.UseCustomRouteTable, field.NewPath("networks", "vpc"))...)
 
 						logger.Info("Validating vswitch CIDR conflicts for new shoot")
-						allErrs = append(allErrs, c.validateVSwitchCIDRConflict(vswitches, *config.Networks.VPC.ID, infra.Namespace, config.Networks.Zones, 0)...)
+						allErrs = append(allErrs, c.validateVSwitchCIDRConflict(vswitches, *config.Networks.VPC.ID, infra.Namespace, config.Networks.Zones, nil)...)
 					} else {
 						logger.Info("Validating vswitch CIDR conflicts for newly added zones")
-						startIdx := len(config.Networks.Zones) - len(newZones)
-						allErrs = append(allErrs, c.validateVSwitchCIDRConflict(vswitches, *config.Networks.VPC.ID, infra.Namespace, newZones, startIdx)...)
+						allErrs = append(allErrs, c.validateVSwitchCIDRConflict(vswitches, *config.Networks.VPC.ID, infra.Namespace, config.Networks.Zones, newZoneIndices)...)
 					}
 				}
 			}
@@ -376,10 +375,10 @@ func (c *configValidator) validateNodesSecurityGroup(ctx context.Context, actor 
 	return allErrs
 }
 
-// validateVSwitchCIDRConflict checks worker CIDRs in zones[startIdx:] against foreign vswitches in the VPC.
-// Called only on create (startIdx=0, all zones) or when new zones are detected (startIdx = index of first new zone).
+// validateVSwitchCIDRConflict checks worker CIDRs at the given zone indices against foreign VSwitches.
+// A nil zoneIndices checks all zones on create. Updates use the original indices of new active zones.
 // vswitches owned by this shoot (name-prefixed with "<namespace>-") are excluded to avoid false positives on retry.
-func (c *configValidator) validateVSwitchCIDRConflict(vswitches []*aliclient.VSwitch, vpcID string, namespace string, zones []apisalicloud.Zone, startIdx int) field.ErrorList {
+func (c *configValidator) validateVSwitchCIDRConflict(vswitches []*aliclient.VSwitch, vpcID string, namespace string, zones []apisalicloud.Zone, zoneIndices []int) field.ErrorList {
 	allErrs := field.ErrorList{}
 
 	ownPrefix := namespace + "-"
@@ -391,7 +390,14 @@ func (c *configValidator) validateVSwitchCIDRConflict(vswitches []*aliclient.VSw
 	}
 
 	zonesPath := field.NewPath("networks", "zones")
-	for i, zone := range zones {
+	if zoneIndices == nil {
+		zoneIndices = make([]int, len(zones))
+		for i := range zones {
+			zoneIndices[i] = i
+		}
+	}
+	for _, i := range zoneIndices {
+		zone := zones[i]
 		if zone.Retired {
 			continue
 		}
@@ -402,7 +408,7 @@ func (c *configValidator) validateVSwitchCIDRConflict(vswitches []*aliclient.VSw
 		if workerCIDR == "" {
 			continue
 		}
-		fldPath := zonesPath.Index(startIdx + i).Child("workers")
+		fldPath := zonesPath.Index(i).Child("workers")
 		_, netA, err := net.ParseCIDR(workerCIDR)
 		if err != nil {
 			continue
@@ -429,22 +435,22 @@ func infraStatusOrNil(infra *extensionsv1alpha1.Infrastructure) (*apisalicloud.I
 	return helper.InfrastructureStatusFromRaw(infra.Status.ProviderStatus)
 }
 
-// detectNewZones returns the subset of zones that do not yet appear in infraStatus.VPC.VSwitches
-// (i.e. zones added since the last successful reconcile). Only call with non-nil infraStatus.
-func detectNewZones(infraStatus *apisalicloud.InfrastructureStatus, zones []apisalicloud.Zone) []apisalicloud.Zone {
+// detectNewZoneIndices returns the original indices of active zones absent from infraStatus.VPC.VSwitches.
+// Retired zones are omitted from status and must not be treated as new. Only call with non-nil infraStatus.
+func detectNewZoneIndices(infraStatus *apisalicloud.InfrastructureStatus, zones []apisalicloud.Zone) []int {
 	existing := sets.New[string]()
 	for _, vsw := range infraStatus.VPC.VSwitches {
 		if vsw.Purpose == apisalicloud.PurposeNodes {
 			existing.Insert(vsw.Zone)
 		}
 	}
-	var newZones []apisalicloud.Zone
-	for _, z := range zones {
-		if !existing.Has(z.Name) {
-			newZones = append(newZones, z)
+	var newZoneIndices []int
+	for i, z := range zones {
+		if !z.Retired && !existing.Has(z.Name) {
+			newZoneIndices = append(newZoneIndices, i)
 		}
 	}
-	return newZones
+	return newZoneIndices
 }
 
 // validateBYOVSwitchChange detects WorkersVSwitchID changes by comparing infraStatus (old state) with
