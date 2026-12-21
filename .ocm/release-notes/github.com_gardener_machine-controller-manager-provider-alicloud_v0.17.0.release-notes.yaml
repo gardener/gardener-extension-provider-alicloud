@@ -1,0 +1,37 @@
+ocm:
+  component_name: github.com/gardener/machine-controller-manager-provider-alicloud
+  component_version: v0.17.0
+release_notes:
+- audience: user
+  author:
+    hostname: github.com
+    type: githubUser
+    username: aaronfern
+  category: improvement
+  contents: Update dockerfile base image to debian13
+  mimetype: text/markdown
+  reference: '[#167](https://github.com/gardener/machine-controller-manager-provider-alicloud/pull/167)'
+  type: standard
+- audience: user
+  author:
+    hostname: github.com
+    type: githubUser
+    username: kevin-lacoo
+  category: improvement
+  contents: MCM now supports workload identity authentication. This can be configured
+    if the secret contains `oidcProviderARN`, `roleARN` and `oidcTokenFile` and does
+    not contain AK/SK.
+  mimetype: text/markdown
+  reference: '[#154](https://github.com/gardener/machine-controller-manager-provider-alicloud/pull/154)'
+  type: standard
+- audience: operator
+  author:
+    hostname: github.com
+    type: githubUser
+    username: elankath
+  category: improvement
+  contents: Provider Spec Validation now enforces required fields, rejects non-printable
+    characters, and validates access keys in the secret.
+  mimetype: text/markdown
+  reference: '[#163](https://github.com/gardener/machine-controller-manager-provider-alicloud/pull/163)'
+  type: standard
