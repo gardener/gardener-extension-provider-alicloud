@@ -1172,7 +1172,7 @@ WorkerStatus contains information about created worker resources.
 
 
 <p>
-WorkloadIdentityConfig contains the configuration for a workload identity.
+WorkloadIdentityConfig contains the configuration for Alicloud RAM Roles for Service Accounts (RRSA).
 </p>
 
 <table>
