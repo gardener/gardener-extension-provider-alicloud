@@ -35,7 +35,7 @@ var _ = Describe("Zone retirement validation", func() {
 				}
 			}
 			errs := ValidateInfrastructureConfig(config, nil, "cn-hangzhou")
-			updateErrs := ValidateInfrastructureConfigUpdate(config.DeepCopy(), config, nil, nil)
+			updateErrs := ValidateInfrastructureConfigUpdate(config.DeepCopy(), config, nil)
 			if allowed {
 				Expect(errs).To(BeEmpty())
 				Expect(updateErrs).To(BeEmpty())
@@ -57,7 +57,7 @@ var _ = Describe("Zone retirement validation", func() {
 		config := old.DeepCopy()
 		config.Networks.Zones[1].Retired = true
 		Expect(ValidateInfrastructureConfig(config, nil, "cn-hangzhou")).To(BeEmpty())
-		Expect(ValidateInfrastructureConfigUpdate(old, config, nil, nil)).To(BeEmpty())
+		Expect(ValidateInfrastructureConfigUpdate(old, config, nil)).To(BeEmpty())
 	})
 
 	It("requires an active zone even with user NAT", func() {
@@ -68,7 +68,7 @@ var _ = Describe("Zone retirement validation", func() {
 			config.Networks.Zones[i].Retired = true
 		}
 		Expect(ValidateInfrastructureConfig(config, nil, "cn-hangzhou").ToAggregate().Error()).To(ContainSubstring("at least one zone must remain active"))
-		Expect(ValidateInfrastructureConfigUpdate(old, config, nil, nil).ToAggregate().Error()).To(ContainSubstring("at least one zone must remain active"))
+		Expect(ValidateInfrastructureConfigUpdate(old, config, nil).ToAggregate().Error()).To(ContainSubstring("at least one zone must remain active"))
 	})
 
 	It("does not allow restoring a retired zone", func() {
@@ -76,7 +76,7 @@ var _ = Describe("Zone retirement validation", func() {
 		old.Networks.Zones[1].Retired = true
 		config := old.DeepCopy()
 		config.Networks.Zones[1].Retired = false
-		Expect(ValidateInfrastructureConfigUpdate(old, config, nil, nil).ToAggregate().Error()).To(ContainSubstring("cannot be restored"))
+		Expect(ValidateInfrastructureConfigUpdate(old, config, nil).ToAggregate().Error()).To(ContainSubstring("cannot be restored"))
 	})
 
 	DescribeTable("freezes resource fields when requesting and after requesting retirement",
@@ -89,7 +89,7 @@ var _ = Describe("Zone retirement validation", func() {
 				config := old.DeepCopy()
 				config.Networks.Zones[1].Retired = true
 				mutate(&config.Networks.Zones[1])
-				errs := ValidateInfrastructureConfigUpdate(old, config, nil, nil)
+				errs := ValidateInfrastructureConfigUpdate(old, config, nil)
 				Expect(errs).NotTo(BeEmpty())
 				Expect(errs.ToAggregate().Error()).To(ContainSubstring("networks.zones[1]"))
 			}
@@ -104,7 +104,7 @@ var _ = Describe("Zone retirement validation", func() {
 		Entry("remove NAT config", func(z *api.Zone) { z.NatGateway = nil }),
 	)
 
-	It("freezes a BYO VSwitch even if unreferenced or gone", func() {
+	It("freezes a BYO VSwitch when requesting and after requesting retirement", func() {
 		for _, alreadyRetired := range []bool{false, true} {
 			old := retirementConfig()
 			old.Networks.VPC = api.VPC{ID: ptr.To("vpc-user")}
@@ -116,7 +116,7 @@ var _ = Describe("Zone retirement validation", func() {
 			config := old.DeepCopy()
 			config.Networks.Zones[1].Retired = true
 			config.Networks.Zones[1].WorkersVSwitchID = ptr.To("vsw-new")
-			Expect(ValidateInfrastructureConfigUpdate(old, config, nil, []string{"vsw-zone2"})).NotTo(BeEmpty())
+			Expect(ValidateInfrastructureConfigUpdate(old, config, nil)).NotTo(BeEmpty())
 		}
 	})
 
@@ -127,7 +127,7 @@ var _ = Describe("Zone retirement validation", func() {
 		config.Networks.Zones[0].Ipv6CidrBlock = ptr.To(3)
 		config.Networks.Zones[0].NatGateway = &api.NatGatewayConfig{EIPAllocationID: ptr.To("eip-new")}
 		config.Networks.Zones[1].Retired = true
-		Expect(ValidateInfrastructureConfigUpdate(old, config, nil, nil)).To(BeEmpty())
+		Expect(ValidateInfrastructureConfigUpdate(old, config, nil)).To(BeEmpty())
 	})
 
 	It("keeps retired names reserved when appending zones", func() {
@@ -136,10 +136,10 @@ var _ = Describe("Zone retirement validation", func() {
 		config := old.DeepCopy()
 		config.Networks.Zones = append(config.Networks.Zones, api.Zone{Name: "zone2", Workers: "10.0.3.0/24"})
 		Expect(ValidateInfrastructureConfig(config, nil, "cn-hangzhou").ToAggregate().Error()).To(ContainSubstring("networks.zones[2].name"))
-		Expect(ValidateInfrastructureConfigUpdate(old, config, nil, nil)).NotTo(BeEmpty())
+		Expect(ValidateInfrastructureConfigUpdate(old, config, nil)).NotTo(BeEmpty())
 		config.Networks.Zones[2].Name = "zone3"
 		Expect(ValidateInfrastructureConfig(config, nil, "cn-hangzhou")).To(BeEmpty())
-		Expect(ValidateInfrastructureConfigUpdate(old, config, nil, nil)).To(BeEmpty())
+		Expect(ValidateInfrastructureConfigUpdate(old, config, nil)).To(BeEmpty())
 	})
 
 	It("does not allow removing or reordering retired entries", func() {
@@ -147,10 +147,10 @@ var _ = Describe("Zone retirement validation", func() {
 		old.Networks.Zones[1].Retired = true
 		config := old.DeepCopy()
 		config.Networks.Zones = config.Networks.Zones[:1]
-		Expect(ValidateInfrastructureConfigUpdate(old, config, nil, nil)).NotTo(BeEmpty())
+		Expect(ValidateInfrastructureConfigUpdate(old, config, nil)).NotTo(BeEmpty())
 		config = old.DeepCopy()
 		config.Networks.Zones[0], config.Networks.Zones[1] = config.Networks.Zones[1], config.Networks.Zones[0]
-		Expect(ValidateInfrastructureConfigUpdate(old, config, nil, nil)).NotTo(BeEmpty())
+		Expect(ValidateInfrastructureConfigUpdate(old, config, nil)).NotTo(BeEmpty())
 	})
 
 	It("does not reuse retired IPv4 CIDRs or default IPv6 indices", func() {
@@ -169,9 +169,9 @@ var _ = Describe("Zone retirement validation", func() {
 		config := old.DeepCopy()
 		config.Networks.Zones[1].Retired = true
 		config.Networks.VPC.UseCustomRouteTable = ptr.To(true)
-		Expect(ValidateInfrastructureConfigUpdate(old, config, nil, nil).ToAggregate().Error()).To(ContainSubstring("useCustomRouteTable"))
+		Expect(ValidateInfrastructureConfigUpdate(old, config, nil).ToAggregate().Error()).To(ContainSubstring("useCustomRouteTable"))
 		config.Networks.VPC.UseCustomRouteTable = ptr.To(false)
-		Expect(ValidateInfrastructureConfigUpdate(old, config, nil, nil)).To(BeEmpty())
+		Expect(ValidateInfrastructureConfigUpdate(old, config, nil)).To(BeEmpty())
 	})
 
 	It("requires workers to stop referencing the target zone", func() {
@@ -179,7 +179,7 @@ var _ = Describe("Zone retirement validation", func() {
 		config := old.DeepCopy()
 		config.Networks.Zones[1].Retired = true
 		workers := []core.Worker{{Name: "pool", Zones: []string{"zone2"}}}
-		Expect(ValidateInfrastructureConfigUpdate(old, config, workers, nil).ToAggregate().Error()).To(ContainSubstring("migrate the workers"))
+		Expect(ValidateInfrastructureConfigUpdate(old, config, workers).ToAggregate().Error()).To(ContainSubstring("migrate the workers"))
 	})
 
 	DescribeTable("worker references are checked even without an infrastructure update",
