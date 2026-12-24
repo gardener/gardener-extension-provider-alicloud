@@ -34,7 +34,7 @@ const (
 )
 
 // ValidateNetworkingUpdate validates the network setting of a Shoot during update.
-// The network CIDR settings should be immutable.
+// The nodes CIDR can only be expanded while the pods and services CIDRs are immutable.
 func ValidateNetworkingUpdate(oldNetworking, newNetworking *core.Networking, fldPath *field.Path) field.ErrorList {
 	allErrs := field.ErrorList{}
 
@@ -43,7 +43,7 @@ func ValidateNetworkingUpdate(oldNetworking, newNetworking *core.Networking, fld
 		return allErrs
 	}
 
-	allErrs = append(allErrs, validateNetworkImmutable(oldNetworking.Nodes, newNetworking.Nodes, fldPath.Child("nodes"))...)
+	allErrs = append(allErrs, validateNetworkExpansion(oldNetworking.Nodes, newNetworking.Nodes, fldPath.Child("nodes"))...)
 	allErrs = append(allErrs, validateNetworkImmutable(oldNetworking.Pods, newNetworking.Pods, fldPath.Child("pods"))...)
 	allErrs = append(allErrs, validateNetworkImmutable(oldNetworking.Services, newNetworking.Services, fldPath.Child("services"))...)
 
@@ -195,6 +195,37 @@ func validateNetworkImmutable(cidrOld, cidrNew *string, fldPath *field.Path) fie
 			// 2. Deny the update from validated CIDR to validated, like "10.252.0.0/16" => 10.250.0.0/16.
 			allErrs = append(allErrs, apivalidation.ValidateImmutableField(cidrNew, cidrOld, fldPath)...)
 		}
+	}
+
+	return allErrs
+}
+
+func validateNetworkExpansion(cidrOld, cidrNew *string, fldPath *field.Path) field.ErrorList {
+	allErrs := field.ErrorList{}
+
+	if apiequality.Semantic.DeepEqual(cidrOld, cidrNew) {
+		return allErrs
+	}
+	if cidrNew == nil {
+		return append(allErrs, field.Invalid(fldPath, nil, "nodes CIDR block cannot be removed"))
+	}
+	if _, _, err := net.ParseCIDR(*cidrNew); err != nil {
+		return append(allErrs, field.Invalid(fldPath, *cidrNew, fmt.Sprintf("must be a valid CIDR: %v", err)))
+	}
+	if cidrvalidation.NetworksIntersect(*cidrNew, ReservedCIDR) {
+		return append(allErrs, field.Invalid(fldPath, *cidrNew, fmt.Sprintf("must not overlap with %s, it is reserved by Alicloud", ReservedCIDR)))
+	}
+	if cidrOld == nil {
+		return append(allErrs, field.InternalError(fldPath, fmt.Errorf("existing nodes CIDR is missing")))
+	}
+	if _, _, err := net.ParseCIDR(*cidrOld); err != nil {
+		return append(allErrs, field.InternalError(fldPath, fmt.Errorf("existing nodes CIDR is invalid: %w", err)))
+	}
+
+	oldCIDR := cidrvalidation.NewCIDR(*cidrOld, fldPath)
+	newCIDR := cidrvalidation.NewCIDR(*cidrNew, fldPath)
+	if len(newCIDR.ValidateSubset(oldCIDR)) > 0 {
+		allErrs = append(allErrs, field.Invalid(fldPath, *cidrNew, "nodes CIDR block can only be expanded"))
 	}
 
 	return allErrs

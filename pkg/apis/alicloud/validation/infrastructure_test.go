@@ -572,6 +572,68 @@ var _ = Describe("InfrastructureConfig validation", func() {
 			Expect(errorList).To(BeEmpty())
 		})
 
+		Context("nodes CIDR expansion", func() {
+			It("should allow an expanded nodes CIDR with a new zone inside the VPC", func() {
+				newInfrastructureConfig := infrastructureConfig.DeepCopy()
+				newInfrastructureConfig.Networks.Zones = append(newInfrastructureConfig.Networks.Zones, apisalicloud.Zone{
+					Name:    "zone3",
+					Workers: "10.251.0.0/24",
+				})
+				networking.Nodes = ptr.To("10.250.0.0/15")
+
+				Expect(ValidateInfrastructureConfigUpdate(infrastructureConfig, newInfrastructureConfig, nil, nil)).To(BeEmpty())
+				Expect(ValidateInfrastructureConfig(newInfrastructureConfig, &networking, "cn-hangzhou")).To(BeEmpty())
+			})
+
+			It("should forbid expanding nodes CIDR beyond the VPC CIDR", func() {
+				infrastructureConfig.Networks.VPC.CIDR = ptr.To("10.250.0.0/17")
+				networking.Nodes = ptr.To("10.250.0.0/16")
+
+				errorList := ValidateInfrastructureConfig(infrastructureConfig, &networking, "cn-hangzhou")
+
+				Expect(errorList).To(ConsistOfFields(Fields{
+					"Type":   Equal(field.ErrorTypeInvalid),
+					"Field":  Equal("networking.nodes"),
+					"Detail": Equal(`must be a subset of "networks.vpc.cidr" ("10.250.0.0/17")`),
+				}))
+			})
+
+			It("should forbid a new zone outside the expanded nodes CIDR", func() {
+				newInfrastructureConfig := infrastructureConfig.DeepCopy()
+				newInfrastructureConfig.Networks.Zones = append(newInfrastructureConfig.Networks.Zones, apisalicloud.Zone{
+					Name:    "zone3",
+					Workers: "10.252.0.0/24",
+				})
+				networking.Nodes = ptr.To("10.250.0.0/15")
+
+				Expect(ValidateInfrastructureConfigUpdate(infrastructureConfig, newInfrastructureConfig, nil, nil)).To(BeEmpty())
+
+				errorList := ValidateInfrastructureConfig(newInfrastructureConfig, &networking, "cn-hangzhou")
+				Expect(errorList).To(ConsistOfFields(Fields{
+					"Type":   Equal(field.ErrorTypeInvalid),
+					"Field":  Equal("networks.zones[2].workers"),
+					"Detail": Equal(`must be a subset of "networking.nodes" ("10.250.0.0/15")`),
+				}))
+			})
+
+			It("should forbid a new zone overlapping an existing worker subnet", func() {
+				newInfrastructureConfig := infrastructureConfig.DeepCopy()
+				newInfrastructureConfig.Networks.Zones = append(newInfrastructureConfig.Networks.Zones, apisalicloud.Zone{
+					Name:    "zone3",
+					Workers: "10.250.3.0/24",
+				})
+				networking.Nodes = ptr.To("10.250.0.0/15")
+
+				Expect(ValidateInfrastructureConfigUpdate(infrastructureConfig, newInfrastructureConfig, nil, nil)).To(BeEmpty())
+
+				errorList := ValidateInfrastructureConfig(newInfrastructureConfig, &networking, "cn-hangzhou")
+				Expect(errorList).To(ContainElement(PointTo(MatchFields(IgnoreExtras, Fields{
+					"Type":  Equal(field.ErrorTypeInvalid),
+					"Field": Equal("networks.zones[2].workers"),
+				}))))
+			})
+		})
+
 		It("should allow changing nat gateway by specifying eip id", func() {
 			newInfrastructureConfig := infrastructureConfig.DeepCopy()
 			ipAllocID := "eip-ufxsdckfgitzcz"

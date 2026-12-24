@@ -151,6 +151,14 @@ You can freely choose these CIDR and it is your responsibility to properly desig
 
 If you want to use multiple availability zones then add a second, third, ... entry to the `networks.zones[]` list and properly specify the AZ name in `networks.zones[].name`.
 
+### Expanding the nodes CIDR
+
+The Shoot's `.spec.networking.nodes` CIDR can be expanded, for example from `10.250.0.0/19` to `10.250.0.0/16`. Shrinking the CIDR or moving it to a different address range is not supported.
+
+For a Gardener-managed VPC (`networks.vpc.cidr`), the expanded nodes CIDR must remain within the VPC CIDR. Every existing or newly added worker CIDR in `networks.zones[].workers` must remain within the nodes CIDR, and worker CIDRs must not overlap. For a user-provided VPC (`networks.vpc.id`), verify that the expanded nodes CIDR fits within the actual VPC CIDR because admission validation does not query the VPC from Alibaba Cloud.
+
+Expanding the nodes CIDR does not resize existing worker VSwitches. To add worker address capacity, append a zone with a new worker CIDR and then extend the worker pool to that zone.
+
 ### Retiring a zone (`networks.zones[].retired`)
 
 An existing zone can be retired by setting `retired: true` on its entry:

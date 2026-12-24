@@ -84,7 +84,7 @@ var _ = Describe("Shoot validation", func() {
 
 			newNetworking := &core.Networking{
 				Nodes:    ptr.To("10.250.0.0/16"),
-				Pods:     ptr.To("192.168.0.0/16"),
+				Pods:     ptr.To("192.169.0.0/16"),
 				Services: ptr.To("172.17.0.0/16"),
 			}
 
@@ -96,27 +96,104 @@ var _ = Describe("Shoot validation", func() {
 				})),
 				PointTo(MatchFields(IgnoreExtras, Fields{
 					"Type":  Equal(field.ErrorTypeInvalid),
+					"Field": Equal("spec.networking.pods"),
+				})),
+				PointTo(MatchFields(IgnoreExtras, Fields{
+					"Type":  Equal(field.ErrorTypeInvalid),
 					"Field": Equal("spec.networking.services"),
 				})),
 			))
 		})
 
-		It("should allow updating invalidated networking CIDR", func() {
-			oldNetworking := &core.Networking{
-				Nodes:    ptr.To("null"),
-				Pods:     ptr.To("null"),
-				Services: ptr.To("null"),
-			}
+		DescribeTable("should validate nodes CIDR updates",
+			func(oldNodes, newNodes string, expectError bool) {
+				oldNetworking := &core.Networking{
+					Nodes:    ptr.To(oldNodes),
+					Pods:     ptr.To("192.168.0.0/16"),
+					Services: ptr.To("172.16.0.0/16"),
+				}
+				newNetworking := oldNetworking.DeepCopy()
+				newNetworking.Nodes = ptr.To(newNodes)
 
-			newNetworking := &core.Networking{
-				Nodes:    ptr.To("10.250.0.0/16"),
+				errorList := ValidateNetworkingUpdate(oldNetworking, newNetworking, networkingPath)
+				if expectError {
+					Expect(errorList).To(ConsistOf(
+						PointTo(MatchFields(IgnoreExtras, Fields{
+							"Type":     Equal(field.ErrorTypeInvalid),
+							"Field":    Equal("spec.networking.nodes"),
+							"BadValue": Equal(newNodes),
+							"Detail":   Equal("nodes CIDR block can only be expanded"),
+						})),
+					))
+				} else {
+					Expect(errorList).To(BeEmpty())
+				}
+			},
+			Entry("when the CIDR is unchanged", "10.250.0.0/19", "10.250.0.0/19", false),
+			Entry("when the CIDR is expanded", "10.250.0.0/19", "10.250.0.0/16", false),
+			Entry("when the CIDR is shrunk", "10.250.0.0/16", "10.250.0.0/19", true),
+			Entry("when the CIDR is moved", "10.250.0.0/19", "10.251.0.0/19", true),
+		)
+
+		It("should forbid an invalid new nodes CIDR", func() {
+			oldNetworking := &core.Networking{
+				Nodes:    ptr.To("10.250.0.0/19"),
 				Pods:     ptr.To("192.168.0.0/16"),
-				Services: ptr.To("172.17.0.0/16"),
+				Services: ptr.To("172.16.0.0/16"),
 			}
+			newNetworking := oldNetworking.DeepCopy()
+			newNetworking.Nodes = ptr.To("invalid")
 
 			errorList := ValidateNetworkingUpdate(oldNetworking, newNetworking, networkingPath)
-			Expect(errorList).To(BeEmpty())
+			Expect(errorList).To(ConsistOf(
+				PointTo(MatchFields(IgnoreExtras, Fields{
+					"Type":     Equal(field.ErrorTypeInvalid),
+					"Field":    Equal("spec.networking.nodes"),
+					"BadValue": Equal("invalid"),
+					"Detail":   Equal("must be a valid CIDR: invalid CIDR address: invalid"),
+				})),
+			))
 		})
+
+		It("should forbid removing a valid nodes CIDR", func() {
+			oldNetworking := &core.Networking{
+				Nodes:    ptr.To("10.250.0.0/19"),
+				Pods:     ptr.To("192.168.0.0/16"),
+				Services: ptr.To("172.16.0.0/16"),
+			}
+			newNetworking := oldNetworking.DeepCopy()
+			newNetworking.Nodes = nil
+
+			errorList := ValidateNetworkingUpdate(oldNetworking, newNetworking, networkingPath)
+			Expect(errorList).To(ConsistOf(
+				PointTo(MatchFields(IgnoreExtras, Fields{
+					"Type":     Equal(field.ErrorTypeInvalid),
+					"Field":    Equal("spec.networking.nodes"),
+					"BadValue": BeNil(),
+					"Detail":   Equal("nodes CIDR block cannot be removed"),
+				})),
+			))
+		})
+
+		It("should forbid expanding nodes CIDR over the Alicloud reserved CIDR", func() {
+			oldNetworking := &core.Networking{
+				Nodes:    ptr.To("10.250.0.0/19"),
+				Pods:     ptr.To("192.168.0.0/16"),
+				Services: ptr.To("172.16.0.0/16"),
+			}
+			newNetworking := oldNetworking.DeepCopy()
+			newNetworking.Nodes = ptr.To("0.0.0.0/0")
+
+			errorList := ValidateNetworkingUpdate(oldNetworking, newNetworking, networkingPath)
+			Expect(errorList).To(ConsistOf(
+				PointTo(MatchFields(IgnoreExtras, Fields{
+					"Type":     Equal(field.ErrorTypeInvalid),
+					"Field":    Equal("spec.networking.nodes"),
+					"BadValue": Equal("0.0.0.0/0"),
+				})),
+			))
+		})
+
 	})
 
 	Describe("#ValidateWorkerConfig", func() {
