@@ -21,7 +21,7 @@ func (a *actuator) Reconcile(ctx context.Context, log logr.Logger, infra *extens
 }
 
 func (a *actuator) reconcile(ctx context.Context, logger logr.Logger, infra *extensionsv1alpha1.Infrastructure, cluster *extensioncontroller.Cluster) error {
-	reconciler := NewFlowReconciler(a.client, a.restConfig, logger, a.disableProjectedTokenMount, a)
+	reconciler := NewFlowReconciler(a.client, logger, a)
 
 	return reconciler.Reconcile(ctx, infra, cluster)
 }

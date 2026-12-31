@@ -21,6 +21,6 @@ func (a *actuator) Restore(ctx context.Context, log logr.Logger, infra *extensio
 }
 
 func (a *actuator) restore(ctx context.Context, logger logr.Logger, infra *extensionsv1alpha1.Infrastructure, cluster *extensioncontroller.Cluster) error {
-	reconciler := NewFlowReconciler(a.client, a.restConfig, logger, a.disableProjectedTokenMount, a)
+	reconciler := NewFlowReconciler(a.client, logger, a)
 	return reconciler.Restore(ctx, infra, cluster)
 }

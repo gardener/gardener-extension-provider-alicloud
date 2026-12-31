@@ -106,10 +106,7 @@ func main() {
 		panic("alicloudinstall.AddToScheme(mgr.GetScheme()) failed")
 	}
 	if err := infrastructure.AddToManagerWithOptions(ctx, mgr, infrastructure.AddOptions{
-		// During testing in testmachinery cluster, there is no gardener-resource-manager to inject the volume mount.
-		// Hence, we need to run without projected token mount.
-		DisableProjectedTokenMount: true,
-		IgnoreOperationAnnotation:  false,
+		IgnoreOperationAnnotation: false,
 	}); err != nil {
 		logf.Log.Error(err, "error when infrastructure.AddToManagerWithOptions")
 		panic("infrastructure.AddToManagerWithOptions failed")

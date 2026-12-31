@@ -34,9 +34,6 @@ type AddOptions struct {
 	MachineImageOwnerSecretRef *corev1.SecretReference
 	// ToBeSharedImageIDs specifies custom image IDs which need to be shared by shoots
 	ToBeSharedImageIDs []string
-	// DisableProjectedTokenMount specifies whether the projected token mount shall be disabled for the terraformer.
-	// Used for testing only.
-	DisableProjectedTokenMount bool
 	// ExtensionClasses defines the extension classes this extension is responsible for.
 	ExtensionClasses []extensionsv1alpha1.ExtensionClass
 }
@@ -44,7 +41,7 @@ type AddOptions struct {
 // AddToManagerWithOptions adds a controller with the given AddOptions to the given manager.
 // The opts.Reconciler is being set with a newly instantiated actuator.
 func AddToManagerWithOptions(ctx context.Context, mgr manager.Manager, options AddOptions) error {
-	actuator, err := NewActuator(mgr, options.MachineImageOwnerSecretRef, options.ToBeSharedImageIDs, options.DisableProjectedTokenMount)
+	actuator, err := NewActuator(mgr, options.MachineImageOwnerSecretRef, options.ToBeSharedImageIDs)
 	if err != nil {
 		return err
 	}
