@@ -21,7 +21,7 @@ func (a *actuator) Delete(ctx context.Context, log logr.Logger, infra *extension
 }
 
 func (a *actuator) delete(ctx context.Context, log logr.Logger, infra *extensionsv1alpha1.Infrastructure, cluster *extensioncontroller.Cluster) error {
-	reconciler := NewFlowReconciler(a.client, a.restConfig, log, a.disableProjectedTokenMount, a)
+	reconciler := NewFlowReconciler(a.client, log, a)
 
 	return reconciler.Delete(ctx, infra, cluster)
 }

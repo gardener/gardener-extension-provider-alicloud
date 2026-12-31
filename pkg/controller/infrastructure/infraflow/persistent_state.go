@@ -45,7 +45,7 @@ func NewPersistentState() *PersistentState {
 // NewPersistentStateFromJSON unmarshals PersistentState from JSON or YAML.
 // Returns nil if input contains no kind field with value "FlowState".
 func NewPersistentStateFromJSON(raw []byte) (*PersistentState, error) {
-	// first check if state is from flow or Terraformer
+	// First check whether the input identifies a Flow state.
 	marker := &metav1.TypeMeta{}
 	if err := json.Unmarshal(raw, marker); err != nil {
 		return nil, err
@@ -96,24 +96,4 @@ func (s *PersistentState) ToFlatMap() shared.FlatMap {
 // ToJSON marshals state as JSON
 func (s *PersistentState) ToJSON() ([]byte, error) {
 	return json.Marshal(s)
-}
-
-// MigratedFromTerraform returns trus if marker MarkerMigratedFromTerraform is set.
-func (s *PersistentState) MigratedFromTerraform() bool {
-	return s.Data[MarkerMigratedFromTerraform] == "true"
-}
-
-// SetMigratedFromTerraform sets the marker MarkerMigratedFromTerraform
-func (s *PersistentState) SetMigratedFromTerraform() {
-	s.Data[MarkerMigratedFromTerraform] = "true"
-}
-
-// TerraformCleanedUp returns trus if marker MarkerTerraformCleanedUp is set.
-func (s *PersistentState) TerraformCleanedUp() bool {
-	return s.Data[MarkerTerraformCleanedUp] == "true"
-}
-
-// SetTerraformCleanedUp sets the marker MarkerTerraformCleanedUp
-func (s *PersistentState) SetTerraformCleanedUp() {
-	s.Data[MarkerTerraformCleanedUp] = "true"
 }

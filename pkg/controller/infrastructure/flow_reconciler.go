@@ -14,7 +14,6 @@ import (
 	extensionsv1alpha1 "github.com/gardener/gardener/pkg/apis/extensions/v1alpha1"
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	aliapi "github.com/gardener/gardener-extension-provider-alicloud/pkg/apis/alicloud"
@@ -26,33 +25,28 @@ import (
 
 // FlowReconciler can manage infrastructure resources using Flow.
 type FlowReconciler struct {
-	client                     client.Client
-	restConfig                 *rest.Config
-	log                        logr.Logger
-	disableProjectedTokenMount bool
-	actuator                   *actuator
+	client   client.Client
+	log      logr.Logger
+	actuator *actuator
 }
 
 // NewFlowReconciler creates a new flow reconciler.
-func NewFlowReconciler(client client.Client, restConfig *rest.Config, log logr.Logger, projToken bool, actuator *actuator) Reconciler {
+func NewFlowReconciler(client client.Client, log logr.Logger, actuator *actuator) Reconciler {
 	return &FlowReconciler{
-		client:                     client,
-		restConfig:                 restConfig,
-		log:                        log,
-		disableProjectedTokenMount: projToken,
-		actuator:                   actuator,
+		client:   client,
+		log:      log,
+		actuator: actuator,
 	}
 }
 
 // Delete implements Reconciler.
 func (f *FlowReconciler) Delete(ctx context.Context, infra *extensionsv1alpha1.Infrastructure, _ *extensioncontroller.Cluster) error {
-	f.log.Info("check if flowstate exists")
-	fsOk, err := hasFlowState(infra.Status.State)
+	flowState, err := f.getFlowStateFromInfraStatus(infra)
 	if err != nil {
 		return util.DetermineError(err, helper.KnownCodes)
 	}
-	if !fsOk {
-		return nil
+	if flowState == nil {
+		return util.DetermineError(f.actuator.cleanupTerraformerResources(ctx, infra), helper.KnownCodes)
 	}
 
 	f.log.Info("cleanupServiceLoadBalancers")
@@ -61,37 +55,21 @@ func (f *FlowReconciler) Delete(ctx context.Context, infra *extensionsv1alpha1.I
 		return util.DetermineError(err, helper.KnownCodes)
 	}
 
-	f.log.Info("getFlowStateFromInfraStatus")
-	flowState, err := f.getFlowStateFromInfraStatus(infra)
-	if err != nil {
-		return util.DetermineError(err, helper.KnownCodes)
-	}
 	err = f.deleteWithFlow(ctx, infra, flowState)
 	if err != nil {
 		return util.DetermineError(err, helper.KnownCodes)
 	}
-	return util.DetermineError(f.actuator.cleanupTerraformerResources(ctx, f.log, infra), helper.KnownCodes)
+	return util.DetermineError(f.actuator.cleanupTerraformerResources(ctx, infra), helper.KnownCodes)
 }
 
 // Reconcile implements Reconciler.
 func (f *FlowReconciler) Reconcile(ctx context.Context, infra *extensionsv1alpha1.Infrastructure, cluster *extensioncontroller.Cluster) error {
-	var (
-		flowState *infraflow.PersistentState
-	)
-	fsOk, err := hasFlowState(infra.Status.State)
+	flowState, err := f.getFlowStateFromInfraStatus(infra)
 	if err != nil {
-		return err
+		return util.DetermineError(err, helper.KnownCodes)
 	}
-	if fsOk {
-		flowState, err = f.getFlowStateFromInfraStatus(infra)
-		if err != nil {
-			return util.DetermineError(err, helper.KnownCodes)
-		}
-	} else {
-		flowState, err = f.migrateFlowStateFromTerraformerState(ctx, infra)
-		if err != nil {
-			return util.DetermineError(err, helper.KnownCodes)
-		}
+	if flowState == nil {
+		flowState = infraflow.NewPersistentState()
 	}
 
 	return util.DetermineError(f.reconcileWithFlow(ctx, infra, cluster, flowState), helper.KnownCodes)
@@ -139,26 +117,6 @@ func (f *FlowReconciler) reconcileWithFlow(ctx context.Context, infrastructure *
 		return err
 	}
 	return f.updateStatusProvider(ctx, infrastructure, machineImages, flowContext.ExportState())
-}
-
-func (f *FlowReconciler) migrateFlowStateFromTerraformerState(ctx context.Context, infrastructure *extensionsv1alpha1.Infrastructure) (*infraflow.PersistentState, error) {
-	f.log.Info("starting terraform state migration")
-	infrastructureConfig, err := f.decodeInfrastructureConfig(infrastructure)
-	if err != nil {
-		return nil, err
-	}
-
-	state, err := migrateTerraformStateToFlowState(infrastructure.Status.State, infrastructureConfig.Networks.Zones)
-	if err != nil {
-		return nil, fmt.Errorf("migration from terraform state failed: %w", err)
-	}
-
-	if err := f.updateStatusState(ctx, infrastructure, state); err != nil {
-		return nil, fmt.Errorf("updating status state failed: %w", err)
-	}
-	f.log.Info("terraform state migrated successfully")
-
-	return state, nil
 }
 
 func (f *FlowReconciler) updateStatusState(ctx context.Context, infra *extensionsv1alpha1.Infrastructure, state *infraflow.PersistentState) error {
@@ -351,10 +309,18 @@ func (f *FlowReconciler) createFlowContext(ctx context.Context, infrastructure *
 }
 
 func (f *FlowReconciler) getFlowStateFromInfraStatus(infrastructure *extensionsv1alpha1.Infrastructure) (*infraflow.PersistentState, error) {
-	if infrastructure.Status.State != nil {
-		return infraflow.NewPersistentStateFromJSON(infrastructure.Status.State.Raw)
+	if infrastructure.Status.State == nil {
+		return nil, nil
 	}
-	return nil, nil
+
+	state, err := infraflow.NewPersistentStateFromJSON(infrastructure.Status.State.Raw)
+	if err != nil {
+		return nil, err
+	}
+	if state == nil {
+		return nil, fmt.Errorf("infrastructure state without a FlowState kind is not supported; legacy Terraform state must be reconciled with provider-alicloud v1.69.0 or newer before upgrading")
+	}
+	return state, nil
 }
 
 func (f *FlowReconciler) deleteWithFlow(ctx context.Context, infrastructure *extensionsv1alpha1.Infrastructure, oldState *infraflow.PersistentState) error {

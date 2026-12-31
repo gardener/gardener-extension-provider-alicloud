@@ -16,6 +16,6 @@ import (
 )
 
 // Migrate implements infrastructure.Actuator.
-func (a *actuator) Migrate(ctx context.Context, log logr.Logger, infra *extensionsv1alpha1.Infrastructure, _ *extensioncontroller.Cluster) error {
-	return util.DetermineError(a.cleanupTerraformerResources(ctx, log, infra), helper.KnownCodes)
+func (a *actuator) Migrate(ctx context.Context, _ logr.Logger, infra *extensionsv1alpha1.Infrastructure, _ *extensioncontroller.Cluster) error {
+	return util.DetermineError(a.cleanupTerraformerResources(ctx, infra), helper.KnownCodes)
 }

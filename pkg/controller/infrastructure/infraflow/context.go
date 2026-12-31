@@ -51,11 +51,6 @@ const (
 
 	// IdentifierZoneSuffix is the key for the suffix used for a zone
 	IdentifierZoneSuffix = "Suffix"
-
-	// MarkerMigratedFromTerraform is the key for marking the state for successful state migration from Terraformer
-	MarkerMigratedFromTerraform = "MigratedFromTerraform"
-	// MarkerTerraformCleanedUp is the key for marking the state for successful cleanup of Terraformer resources.
-	MarkerTerraformCleanedUp = "TerraformCleanedUp"
 )
 
 // FlowContext contains the logic to reconcile or delete the AWS infrastructure.
