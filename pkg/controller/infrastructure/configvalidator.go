@@ -10,6 +10,7 @@ import (
 	"net"
 	"strings"
 
+	extensioncontroller "github.com/gardener/gardener/extensions/pkg/controller"
 	"github.com/gardener/gardener/extensions/pkg/controller/infrastructure"
 	gardencorev1beta1 "github.com/gardener/gardener/pkg/apis/core/v1beta1"
 	extensionsv1alpha1 "github.com/gardener/gardener/pkg/apis/extensions/v1alpha1"
@@ -53,18 +54,25 @@ func (c *configValidator) Validate(ctx context.Context, infra *extensionsv1alpha
 		return allErrs
 	}
 
-	credentials, err := alicloud.ReadCredentialsFromSecretRef(ctx, c.mgr.GetClient(), &infra.Spec.SecretRef)
+	infraStatus, err := infraStatusOrNil(infra)
+	if err != nil {
+		allErrs = append(allErrs, field.InternalError(nil, fmt.Errorf("could not parse infrastructure status: %+v", err)))
+		return allErrs
+	}
+
+	authConfig, err := alicloud.ReadAuthConfigFromSecretRef(ctx, c.mgr.GetClient(), &infra.Spec.SecretRef)
 	if err != nil {
 		allErrs = append(allErrs, field.InternalError(nil, fmt.Errorf("could not get Alicloud credentials: %+v", err)))
 		return allErrs
 	}
-	actor, err := c.factory.NewActor(credentials.AccessKeyID, credentials.AccessKeySecret, infra.Spec.Region)
+	actor, err := c.factory.NewActorFromAuthConfig(*authConfig, infra.Spec.Region, alicloud.BuildSessionName(infra.Namespace))
 	if err != nil {
 		allErrs = append(allErrs, field.InternalError(nil, fmt.Errorf("create aliclient actor failed: %+v", err)))
 		return allErrs
 	}
 
 	isBYOMode := len(config.Networks.Zones) > 0 && config.Networks.Zones[0].WorkersVSwitchID != nil
+	isCreate := infra.Status.LastOperation != nil && infra.Status.LastOperation.Type == gardencorev1beta1.LastOperationTypeCreate
 
 	// Validate infrastructure config
 	createManagedNATGateway := helper.IsManagedNATGatewayConfig(config)
@@ -83,33 +91,40 @@ func (c *configValidator) Validate(ctx context.Context, infra *extensionsv1alpha
 			allErrs = append(allErrs, c.validateVpcIPv6(ctx, actor, *config.Networks.VPC.ID, field.NewPath("networks", "vpc", "id"))...)
 		}
 
-		// BYO VSwitch validations run on every reconcile so that a deleted VSwitch is detected promptly.
-		// WorkersVSwitchID can be updated when the old VSwitch is gone, so blocking reconcile here is recoverable.
+		zonesPath := field.NewPath("networks", "zones")
 		if isBYOMode {
 			logger.Info("Validating BYO vswitch IDs")
-			allErrs = append(allErrs, c.validateBYOVSwitches(ctx, actor, config, *config.Networks.VPC.ID, field.NewPath("networks", "zones"))...)
-		}
+			allErrs = append(allErrs, c.validateBYOVSwitches(ctx, actor, config, *config.Networks.VPC.ID, zonesPath)...)
+			allErrs = append(allErrs, c.validateBYOVSwitchChange(ctx, actor, infraStatus, config, infra.Namespace, zonesPath)...)
+		} else {
+			var newZoneIndices []int
+			if infraStatus != nil {
+				newZoneIndices = detectNewZoneIndices(infraStatus, config.Networks.Zones)
+			}
 
-		if infra.Status.LastOperation != nil && infra.Status.LastOperation.Type == gardencorev1beta1.LastOperationTypeCreate {
-			vswitches, err := actor.FindVSwitchesByVPC(ctx, *config.Networks.VPC.ID)
-			if err != nil {
-				allErrs = append(allErrs, field.InternalError(field.NewPath("networks", "vpc", "id"),
-					fmt.Errorf("FindVSwitchesByVPC %s failed: %+v", *config.Networks.VPC.ID, err)))
-			} else {
-				if !isBYOMode {
-					logger.Info("Validating multi-shoot VPC sharing constraints for new shoot")
-					allErrs = append(allErrs, c.validateMultiShootVPC(vswitches, infra.Namespace, config.Networks.VPC.GardenerManagedNATGateway, config.Networks.VPC.UseCustomRouteTable, field.NewPath("networks", "vpc"))...)
+			if isCreate || len(newZoneIndices) > 0 {
+				vswitches, err := actor.FindVSwitchesByVPC(ctx, *config.Networks.VPC.ID)
+				if err != nil {
+					allErrs = append(allErrs, field.InternalError(field.NewPath("networks", "vpc", "id"),
+						fmt.Errorf("FindVSwitchesByVPC %s failed: %+v", *config.Networks.VPC.ID, err)))
+				} else {
+					if isCreate {
+						logger.Info("Validating multi-shoot VPC sharing constraints for new shoot")
+						allErrs = append(allErrs, c.validateMultiShootVPC(vswitches, infra.Namespace, config.Networks.VPC.GardenerManagedNATGateway, config.Networks.VPC.UseCustomRouteTable, field.NewPath("networks", "vpc"))...)
 
-					logger.Info("Validating vswitch CIDR conflicts for new shoot")
-					allErrs = append(allErrs, c.validateVSwitchCIDRConflict(vswitches, *config.Networks.VPC.ID, infra.Namespace, config.Networks.Zones)...)
-				}
-
-				// nodesSecurityGroupID is immutable; validate only on create
-				if config.Networks.NodesSecurityGroupID != nil {
-					logger.Info("Validating nodesSecurityGroupID")
-					allErrs = append(allErrs, c.validateNodesSecurityGroup(ctx, actor, *config.Networks.NodesSecurityGroupID, *config.Networks.VPC.ID, field.NewPath("networks", "nodesSecurityGroupID"))...)
+						logger.Info("Validating vswitch CIDR conflicts for new shoot")
+						allErrs = append(allErrs, c.validateVSwitchCIDRConflict(vswitches, *config.Networks.VPC.ID, infra.Namespace, config.Networks.Zones, nil)...)
+					} else {
+						logger.Info("Validating vswitch CIDR conflicts for newly added zones")
+						allErrs = append(allErrs, c.validateVSwitchCIDRConflict(vswitches, *config.Networks.VPC.ID, infra.Namespace, config.Networks.Zones, newZoneIndices)...)
+					}
 				}
 			}
+		}
+
+		if isCreate && config.Networks.NodesSecurityGroupID != nil {
+			logger.Info("Validating nodesSecurityGroupID")
+			allErrs = append(allErrs, c.validateNodesSecurityGroup(ctx, actor, *config.Networks.NodesSecurityGroupID, *config.Networks.VPC.ID, field.NewPath("networks", "nodesSecurityGroupID"))...)
 		}
 	}
 
@@ -360,11 +375,10 @@ func (c *configValidator) validateNodesSecurityGroup(ctx context.Context, actor 
 	return allErrs
 }
 
-// vswitches already existing in the VPC that are not owned by this shoot.
-// Called only on create, but create may be retried after partial failure, so vswitches whose name
-// starts with "<namespace>-" (the naming convention used by this extension) are excluded to avoid
-// false positives on retry.
-func (c *configValidator) validateVSwitchCIDRConflict(vswitches []*aliclient.VSwitch, vpcID string, namespace string, zones []apisalicloud.Zone) field.ErrorList {
+// validateVSwitchCIDRConflict checks worker CIDRs at the given zone indices against foreign VSwitches.
+// A nil zoneIndices checks all zones on create. Updates use the original indices of new active zones.
+// vswitches owned by this shoot (name-prefixed with "<namespace>-") are excluded to avoid false positives on retry.
+func (c *configValidator) validateVSwitchCIDRConflict(vswitches []*aliclient.VSwitch, vpcID string, namespace string, zones []apisalicloud.Zone, zoneIndices []int) field.ErrorList {
 	allErrs := field.ErrorList{}
 
 	ownPrefix := namespace + "-"
@@ -376,7 +390,14 @@ func (c *configValidator) validateVSwitchCIDRConflict(vswitches []*aliclient.VSw
 	}
 
 	zonesPath := field.NewPath("networks", "zones")
-	for i, zone := range zones {
+	if zoneIndices == nil {
+		zoneIndices = make([]int, len(zones))
+		for i := range zones {
+			zoneIndices[i] = i
+		}
+	}
+	for _, i := range zoneIndices {
+		zone := zones[i]
 		if zone.Retired {
 			continue
 		}
@@ -401,6 +422,107 @@ func (c *configValidator) validateVSwitchCIDRConflict(vswitches []*aliclient.VSw
 				allErrs = append(allErrs, field.Invalid(fldPath, workerCIDR,
 					fmt.Sprintf("conflicts with existing vswitch %s (%s) in VPC %s", vsw.VSwitchId, vsw.CidrBlock, vpcID)))
 			}
+		}
+	}
+	return allErrs
+}
+
+// infraStatusOrNil parses the provider status from infra; returns nil (no error) when no status has been recorded yet.
+func infraStatusOrNil(infra *extensionsv1alpha1.Infrastructure) (*apisalicloud.InfrastructureStatus, error) {
+	if infra.Status.ProviderStatus == nil {
+		return nil, nil
+	}
+	return helper.InfrastructureStatusFromRaw(infra.Status.ProviderStatus)
+}
+
+// detectNewZoneIndices returns the original indices of active zones absent from infraStatus.VPC.VSwitches.
+// Retired zones are omitted from status and must not be treated as new. Only call with non-nil infraStatus.
+func detectNewZoneIndices(infraStatus *apisalicloud.InfrastructureStatus, zones []apisalicloud.Zone) []int {
+	existing := sets.New[string]()
+	for _, vsw := range infraStatus.VPC.VSwitches {
+		if vsw.Purpose == apisalicloud.PurposeNodes {
+			existing.Insert(vsw.Zone)
+		}
+	}
+	var newZoneIndices []int
+	for i, z := range zones {
+		if !z.Retired && !existing.Has(z.Name) {
+			newZoneIndices = append(newZoneIndices, i)
+		}
+	}
+	return newZoneIndices
+}
+
+// validateBYOVSwitchChange detects WorkersVSwitchID changes by comparing infraStatus (old state) with
+// config (new state). If an ID changed and the old VSwitch still exists, the change is rejected only
+// when the zone is actively referenced by a worker pool — preserving the original admission semantic
+// that unreferenced zones may freely change their VSwitch ID.
+func (c *configValidator) validateBYOVSwitchChange(
+	ctx context.Context,
+	actor aliclient.Actor,
+	infraStatus *apisalicloud.InfrastructureStatus,
+	config *apisalicloud.InfrastructureConfig,
+	namespace string,
+	fldPath *field.Path,
+) field.ErrorList {
+	allErrs := field.ErrorList{}
+	if infraStatus == nil {
+		return allErrs
+	}
+
+	oldByZone := make(map[string]string)
+	for _, vsw := range infraStatus.VPC.VSwitches {
+		if vsw.Purpose == apisalicloud.PurposeNodes {
+			oldByZone[vsw.Zone] = vsw.ID
+		}
+	}
+
+	var cluster *extensioncontroller.Cluster // fetched lazily, at most once
+
+	for i, zone := range config.Networks.Zones {
+		// admission enforces all-or-nothing BYO, so WorkersVSwitchID should always be
+		// set here; guard anyway to avoid nil dereference at *zone.WorkersVSwitchID below.
+		if zone.WorkersVSwitchID == nil {
+			continue
+		}
+		oldID, ok := oldByZone[zone.Name]
+		if !ok || oldID == *zone.WorkersVSwitchID {
+			continue
+		}
+		zonePath := fldPath.Index(i).Child("workersVSwitchID")
+		vsw, err := actor.GetVSwitch(ctx, oldID)
+		if err != nil {
+			allErrs = append(allErrs, field.InternalError(zonePath,
+				fmt.Errorf("GetVSwitch %s failed: %+v", oldID, err)))
+			continue
+		}
+		if vsw == nil {
+			continue
+		}
+		// Old VSwitch still exists; fetch the cluster once to check worker zone references.
+		if cluster == nil {
+			cluster, err = extensioncontroller.GetCluster(ctx, c.mgr.GetClient(), namespace)
+			if err != nil {
+				allErrs = append(allErrs, field.InternalError(zonePath,
+					fmt.Errorf("GetCluster failed: %+v", err)))
+				return allErrs
+			}
+		}
+		zoneUsed := false
+		for _, w := range cluster.Shoot.Spec.Provider.Workers {
+			for _, z := range w.Zones {
+				if z == zone.Name {
+					zoneUsed = true
+					break
+				}
+			}
+			if zoneUsed {
+				break
+			}
+		}
+		if zoneUsed {
+			allErrs = append(allErrs, field.Forbidden(zonePath,
+				fmt.Sprintf("cannot change workersVSwitchID while old VSwitch %s still exists and zone %s is referenced by worker pools", oldID, zone.Name)))
 		}
 	}
 	return allErrs
